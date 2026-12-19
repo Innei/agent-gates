@@ -1,0 +1,54 @@
+#!/bin/bash
+real="${KILLALL_GATE_REAL:-/usr/bin/killall}"
+log="${PKILL_GATE_LOG:-$HOME/Library/Logs/pkill-gate.log}"
+
+refuse() {
+  local caller
+  caller=$(ps -o command= -p "$PPID" 2>/dev/null | cut -c1-200)
+  printf '%s refused: killall %s | caller: %s | %s\n' "$(date '+%F %T')" "$*" "$caller" "$reason" >>"$log" 2>/dev/null
+  {
+    echo "killall-gate: refused ($reason)."
+    echo "This form can signal hundreds of processes: every app helper, or everything you own."
+    echo "Name the process exactly (killall node), or find the PID and kill it:"
+    echo "  lsof -nP -iTCP:<port> -sTCP:LISTEN -t    # a dev server on a port"
+    echo "  pgrep -lx '<name>'                       # list candidates and read them"
+    echo "  kill <pid>"
+    echo "To preview a match without signalling anything: killall -s -m '<regex>'"
+  } >&2
+  exit 64
+}
+
+signals=' hup int quit ill trap abrt emt fpe kill bus segv sys pipe alrm term urg stop tstp cont chld ttin ttou io xcpu xfsz vtalrm prof winch info usr1 usr2 '
+regex='' dry='' scoped='' named='' skip=''
+for a in "$@"; do
+  if [ -n "$skip" ]; then
+    [ "$skip" = name ] && named=1
+    skip=
+    continue
+  fi
+  case "$a" in
+    -help|-l) ;;
+    -u|-t) scoped=1; skip=value ;;
+    -c) skip=name ;;
+    -[0-9]*) ;;
+    -*)
+      sig=$(printf '%s' "${a#-}" | tr '[:upper:]' '[:lower:]')
+      sig=${sig#sig}
+      case "$signals" in *" $sig "*) continue ;; esac
+      case "$a" in *m*) regex=1 ;; esac
+      case "$a" in *[sd]*) dry=1 ;; esac
+      ;;
+    *) named=1 ;;
+  esac
+done
+
+if [ -n "$regex" ] && [ -z "$dry" ]; then
+  reason="killall -m matches a regex against every process name"
+  refuse "$@"
+fi
+if [ -n "$scoped" ] && [ -z "$named" ] && [ -z "$dry" ]; then
+  reason="killall -u/-t without a process name signals every process of that user or tty"
+  refuse "$@"
+fi
+
+exec "$real" "$@"

@@ -1,11 +1,13 @@
 # pkill-gate
 
-A `pkill` shim for macOS that refuses the two forms an AI coding agent can use to kill every terminal, Electron app and browser tab on your machine at once:
+`pkill` and `killall` shims for macOS. They refuse the forms an AI coding agent can use to kill every terminal, Electron app and browser tab on your machine at once:
 
 - `pkill -f …` (match against full command lines)
-- any option written **after** the pattern, such as `pkill -f vite -n`
+- `pkill` with an option written **after** the pattern, such as `pkill -f vite -n`
+- `killall -m …` (regex against every process name)
+- `killall -u <user>` or `-t <tty>` with no process name (every process you own)
 
-Everything else goes straight through to `/usr/bin/pkill`.
+Everything else goes straight through to `/usr/bin/pkill` and `/usr/bin/killall`.
 
 ## What happened
 
@@ -63,6 +65,18 @@ On Linux, apps don't share one directory whose name contains a common word, so t
 **5. You can't patch the real binary.**
 `/usr/bin/pkill` is protected by System Integrity Protection. A shim that comes earlier on `PATH` is the only system-wide hook available without turning SIP off.
 
+## What about killall?
+
+macOS `killall` matches the exact process name by default, not the full command line, and it reads options wherever they appear. `killall cat` hits only real `cat` processes, and `killall cat -9` sends SIGKILL as intended. Two forms are still dangerous, and you can preview both with `-s`, which prints the kills without sending them:
+
+```sh
+killall -s -m Helper | wc -l    # 177: every Chromium and Electron helper process
+killall -s -m cat | wc -l       # 29: usernotificationsd, communicationtrustd, …
+killall -s -u "$USER" | wc -l   # 1370: with no name, -u means every process you own
+```
+
+`-m` is an unanchored regex. The man page warns that "a single dot will match any process". `-u` looks like a filter but works as "everything owned by this user" when no name follows it.
+
 ## What it allows and refuses
 
 | Command | Result |
@@ -71,6 +85,10 @@ On Linux, apps don't share one directory whose name contains a common word, so t
 | `pkill -n -x node`, `pkill -u $USER node`, `pkill -P 123 node` | passed |
 | `pkill -f …`, `pkill -lf …`, `pkill -9lf …` | refused, exit 64 |
 | `pkill node -9`, `pkill -f vite -n` | refused, exit 64 |
+| `killall node`, `killall -9 node`, `killall node -9`, `killall -u $USER node` | passed to `/usr/bin/killall` |
+| `killall -s -m …`, `killall -d -m …`, `killall -s -u $USER` | passed: dry runs that only print |
+| `killall -m …`, `killall -vm …`, `killall -9 -m …` | refused, exit 64 |
+| `killall -u $USER`, `killall -t ttys001` (no name) | refused, exit 64 |
 
 A refusal prints what to do instead (find the PID with `lsof -t` or `pgrep -lf`, read it, `kill <pid>`), so an agent can recover on its own. Each refusal is appended to `~/Library/Logs/pkill-gate.log` together with the calling process, so you can tell which agent tried.
 
@@ -80,7 +98,7 @@ A refusal prints what to do instead (find the PID with `lsof -t` or `pgrep -lf`,
 git clone https://github.com/Innei/pkill-gate
 cd pkill-gate
 ./test.sh
-./install.sh            # copies to ~/.local/bin/pkill
+./install.sh            # copies pkill and killall to ~/.local/bin
 ```
 
 `~/.local/bin` has to come before `/usr/bin` on `PATH` for every shell, including the non-interactive ones agents start. Put it in `~/.zshenv`, not only `~/.zshrc`:
@@ -89,16 +107,16 @@ cd pkill-gate
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`install.sh` checks which `pkill` your shell finds and tells you if it isn't the gate. Agents that are already running pick it up on their next `pkill` call, because `PATH` is searched each time a command runs.
+`install.sh` checks which `pkill` and `killall` your shell finds and tells you if it isn't the gate. Agents that are already running pick it up on their next `pkill` call, because `PATH` is searched each time a command runs.
 
-When you really do need it yourself, call the real binary: `/usr/bin/pkill -f …`.
+When you really do need it yourself, call the real binary: `/usr/bin/pkill -f …` or `/usr/bin/killall -m …`.
 
 ## Limits
 
 This is a guard rail, not a sandbox.
 
-- A direct `/usr/bin/pkill -f …` gets past it.
-- `killall` and `pgrep … | xargs kill` are not covered.
+- Calling `/usr/bin/pkill` or `/usr/bin/killall` by absolute path gets past it.
+- `pgrep … | xargs kill` and `kill -TERM -1` are not covered.
 
 Pair it with a line in your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
 
