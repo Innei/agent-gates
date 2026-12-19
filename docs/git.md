@@ -33,4 +33,11 @@ The gate finds the next `git` on `PATH` after itself and `exec`s it. Commands ou
 
 ## Your own use
 
-The gate also stops you, and IDE actions such as "Discard All Changes", which runs `git checkout` over every changed file in one call; one with a folder or `.` is refused. When you mean it, call `/usr/bin/git` (or wherever your git lives) directly. Refusals are logged to `~/Library/Logs/git-gate.log` with the calling process.
+At a terminal, the gate lets you through: when stdin and stderr are both a terminal and nothing points at an agent, it hands the command to git unchecked. It points at an agent when:
+
+- the environment has `CLAUDECODE`, `AI_AGENT`, or a variable starting with `CODEX_`, `OPENCODE`, `OMP_`, `FX_`, `AMP_`, `GROK_` or `KIMI_`, or `CURSOR_AGENT` or `GEMINI_CLI`, or
+- a parent process is named `claude`, `codex`, `omp`, `opencode`, `fx`, `grok`, `amp`, `kimi`, `cursor-agent`, `gemini`, `droid`, `aider` or `goose` (`GIT_GATE_AGENT_NAMES` replaces the list).
+
+The second check is there because some agents run commands in a pseudo-terminal, which looks like a person typing. An agent this list doesn't know, running in a pty, gets through: add its process name.
+
+IDE actions have no terminal, so they are still checked: VS Code's "Discard All Changes" runs `git checkout` over the changed files in one call, which passes when it names files and is refused when it names a folder or `.`. To get past the gate anywhere, call `/usr/bin/git` (or wherever your git lives) directly. Refusals are logged to `~/Library/Logs/git-gate.log` with the calling process.

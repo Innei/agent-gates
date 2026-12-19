@@ -41,6 +41,25 @@ while [ -n "$sub" ] && [[ "$gated" != *" $sub "* ]] && [ $depth -lt 5 ]; do
 done
 [[ "$gated" == *" $sub "* ]] || exec "$real" "$@"
 
+run_by_agent() {
+  local name line ppid comm pid=$PPID hops=0
+  for name in $(compgen -e); do
+    case "$name" in CLAUDECODE|AI_AGENT|CODEX_*|OPENCODE*|OMP_*|FX_*|AMP_*|GROK_*|KIMI_*|CURSOR_AGENT|GEMINI_CLI) return 0 ;; esac
+  done
+  local agents=" ${GIT_GATE_AGENT_NAMES-claude codex omp opencode fx grok amp kimi cursor-agent gemini droid aider goose} "
+  while [ "$pid" -gt 1 ] 2>/dev/null && [ $hops -lt 30 ]; do
+    line=$(ps -o ppid=,comm= -p "$pid" 2>/dev/null) || return 1
+    read -r ppid comm <<<"$line"
+    comm=${comm##*/}
+    [[ "$agents" == *" $comm "* ]] && return 0
+    pid=$ppid hops=$((hops + 1))
+  done
+  return 1
+}
+
+# A person at a terminal decides for themselves; agents that run commands in a pty are caught by their environment or an ancestor process.
+if [ -t 0 ] && [ -t 2 ] && ! run_by_agent; then exec "$real" "$@"; fi
+
 refuse() {
   local caller
   caller=$(ps -o command= -p "$PPID" 2>/dev/null | cut -c1-200)

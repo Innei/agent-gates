@@ -7,7 +7,10 @@ export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL="$sandbox/gitconfig"
 export GIT_GATE_LOG="$sandbox/git-gate.log"
 export GIT_GATE_SCRATCH="$sandbox/scratch"
-unset GIT_GATE_REAL GIT_DIR GIT_WORK_TREE
+unset GIT_DIR GIT_WORK_TREE
+for candidate in $(type -ap git); do
+  grep -q 'git-gate:' "$candidate" 2>/dev/null || { export GIT_GATE_REAL="$candidate"; break; }
+done
 fail=0
 g() { "$gate" "$@"; }
 
@@ -111,6 +114,25 @@ check "untracked files kept" '[ -f u.txt ] && [ -f dir/new.txt ] && [ -f .env ] 
 check "branches kept" 'git rev-parse -q --verify feat >/dev/null && git rev-parse -q --verify merged >/dev/null'
 check "remote kept" 'git ls-remote --heads origin feat | grep -q feat'
 check "refusals logged" '[ -s "$GIT_GATE_LOG" ]'
+
+at_terminal() {
+  local want=$1; shift
+  script -q /dev/null "$@" </dev/null >"$sandbox/out" 2>&1
+  local got
+  got=$(tr -d '\r' <"$sandbox/out" | grep -o 'exit=[0-9]*' | tail -1)
+  if [ "$got" = "exit=$want" ]; then echo "ok   at a terminal, exit $want: ${*: -1}"; else echo "FAIL at a terminal, expected exit=$want, got $got: ${*: -1}"; fail=1; fi
+}
+person=(env -u CLAUDECODE -u AI_AGENT GIT_GATE_AGENT_NAMES=none)
+for v in $(compgen -e | grep '^CODEX_'); do person+=(-u "$v"); done
+at_terminal 64 "${person[@]}" CLAUDECODE=1 /bin/bash -c "cd '$R' && '$gate' reset --hard; echo exit=\$?"
+at_terminal 64 "${person[@]}" CODEX_THREAD_ID=x /bin/bash -c "cd '$R' && '$gate' reset --hard; echo exit=\$?"
+at_terminal 64 env -u CLAUDECODE -u AI_AGENT GIT_GATE_AGENT_NAMES=bash /bin/bash -c "cd '$R' && '$gate' reset --hard; echo exit=\$?"
+check "terminal refusals kept changes" '[ "$(git status --porcelain --untracked-files=no | wc -l | tr -d " ")" = 3 ]'
+at_terminal 0 "${person[@]}" /bin/bash -c "cd '$R' && '$gate' stash list; echo exit=\$?"
+cp a.txt "$sandbox/a.saved"
+at_terminal 0 "${person[@]}" /bin/bash -c "cd '$R' && '$gate' checkout -- . ; echo exit=\$?"
+check "a person at a terminal can discard" '[ -z "$(git status --porcelain --untracked-files=no)" ]'
+cp "$sandbox/a.saved" a.txt; echo changed >>b.txt; echo changed >>dir/c.txt
 
 S="$sandbox/scratch/clone"
 git clone -q "$sandbox/remote.git" "$S" && echo x >>"$S/a.txt" && echo y >"$S/junk"
