@@ -15,7 +15,13 @@ An agent wanted to stop the newest Vite dev server and ran:
 pkill -f "vite/bin/vite.js" -n
 ```
 
-Four seconds later every Electron app had restarted, every browser tab showed a crash page, and every terminal pane had closed, taking the other agents running in them along. Nothing in the system log said who did it. It was the second time a pattern-based `pkill` from an agent had done this.
+Four seconds later every Electron app had restarted, every browser tab showed a crash page, and every terminal pane had closed, taking the other agents running in them along. Nothing in the system log said who did it. It was the second time. The first one was even shorter:
+
+```sh
+pkill -f cat
+```
+
+The agent meant to stop a stray `cat`. Every app on the machine quit instead, because every one of them runs from `/Applications/…`, and "Appli**cat**ions" contains `cat`.
 
 ## Why this is a macOS problem
 
@@ -41,10 +47,20 @@ pgrep -lf "vite/bin/vite.js" -n | wc -l   # BSD: -n is a pattern; 87 matches on 
 pgrep -n -lf "vite/bin/vite.js" | wc -l   # options first: 1 match
 ```
 
-**3. It looks like a crash.**
+**3. macOS paths are full of common words.**
+Every app's command line starts with `/Applications/…`, and system daemons live under paths such as `/usr/libexec/locationd` and `…/UserNotificationsCore.framework/…`. A short pattern like `cat` is a substring of all of them:
+
+```sh
+pgrep -f cat | wc -l    # 288 processes on my machine, 198 of them under /Applications
+pgrep -x cat | wc -l    # 2 actual cat processes
+```
+
+On Linux, apps don't share one directory whose name contains a common word, so the same mistake usually hits a few processes, not everything.
+
+**4. It looks like a crash.**
 `pkill` sends SIGTERM. The unified log records that the processes died, not who sent the signal. You get "renderer gone: killed, exitCode 15" in an app's own log, and that's all.
 
-**4. You can't patch the real binary.**
+**5. You can't patch the real binary.**
 `/usr/bin/pkill` is protected by System Integrity Protection. A shim that comes earlier on `PATH` is the only system-wide hook available without turning SIP off.
 
 ## What it allows and refuses
