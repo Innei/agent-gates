@@ -1,0 +1,93 @@
+# pkill-gate
+
+A `pkill` shim for macOS that refuses the two forms an AI coding agent can use to kill every terminal, Electron app and browser tab on your machine at once:
+
+- `pkill -f …` (match against full command lines)
+- any option written **after** the pattern, such as `pkill -f vite -n`
+
+Everything else goes straight through to `/usr/bin/pkill`.
+
+## What happened
+
+An agent wanted to stop the newest Vite dev server and ran:
+
+```sh
+pkill -f "vite/bin/vite.js" -n
+```
+
+Four seconds later every Electron app had restarted, every browser tab showed a crash page, and every terminal pane had closed, taking the other agents running in them along. Nothing in the system log said who did it. It was the second time a pattern-based `pkill` from an agent had done this.
+
+## Why this is a macOS problem
+
+**1. BSD `pkill` stops reading options at the first pattern.**
+macOS ships the BSD `pkill`, which parses its arguments with POSIX `getopt`: option parsing ends at the first argument that is not an option. Linux ships the procps `pkill`, which uses GNU `getopt_long`. That one reorders the arguments, so options can come after the pattern.
+
+So the same command means two different things:
+
+| | `pkill -f "vite/bin/vite.js" -n` |
+|---|---|
+| Linux (procps) | kill the newest process whose command line contains `vite/bin/vite.js` |
+| macOS (BSD) | kill **every** process whose command line contains `vite/bin/vite.js` **or `-n`** |
+
+On macOS the trailing `-n` is read as a second pattern, not as "newest only". Agents learned their shell habits mostly from Linux, where this command is fine.
+
+**2. With `-f`, the pattern is checked against every argument of every process.**
+Chromium and Electron start their helper processes (renderers, GPU, utilities) with dozens of `--switches`, and many of them contain `-n`. One stray pattern matches all of them, in every Electron app and every Chromium-based browser at once. Terminal apps built on web tech go down too, and when a terminal closes, the shells inside get SIGHUP.
+
+You can see it for yourself without killing anything:
+
+```sh
+pgrep -lf "vite/bin/vite.js" -n | wc -l   # BSD: -n is a pattern; 87 matches on my machine
+pgrep -n -lf "vite/bin/vite.js" | wc -l   # options first: 1 match
+```
+
+**3. It looks like a crash.**
+`pkill` sends SIGTERM. The unified log records that the processes died, not who sent the signal. You get "renderer gone: killed, exitCode 15" in an app's own log, and that's all.
+
+**4. You can't patch the real binary.**
+`/usr/bin/pkill` is protected by System Integrity Protection. A shim that comes earlier on `PATH` is the only system-wide hook available without turning SIP off.
+
+## What it allows and refuses
+
+| Command | Result |
+|---|---|
+| `pkill node`, `pkill -x node`, `pkill -9 node`, `pkill -TERM node` | passed to `/usr/bin/pkill` |
+| `pkill -n -x node`, `pkill -u $USER node`, `pkill -P 123 node` | passed |
+| `pkill -f …`, `pkill -lf …`, `pkill -9lf …` | refused, exit 64 |
+| `pkill node -9`, `pkill -f vite -n` | refused, exit 64 |
+
+A refusal prints what to do instead (find the PID with `lsof -t` or `pgrep -lf`, read it, `kill <pid>`), so an agent can recover on its own. Each refusal is appended to `~/Library/Logs/pkill-gate.log` together with the calling process, so you can tell which agent tried.
+
+## Install
+
+```sh
+git clone https://github.com/Innei/pkill-gate
+cd pkill-gate
+./test.sh
+./install.sh            # copies to ~/.local/bin/pkill
+```
+
+`~/.local/bin` has to come before `/usr/bin` on `PATH` for every shell, including the non-interactive ones agents start. Put it in `~/.zshenv`, not only `~/.zshrc`:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+`install.sh` checks which `pkill` your shell finds and tells you if it isn't the gate. Agents that are already running pick it up on their next `pkill` call, because `PATH` is searched each time a command runs.
+
+When you really do need it yourself, call the real binary: `/usr/bin/pkill -f …`.
+
+## Limits
+
+This is a guard rail, not a sandbox.
+
+- A direct `/usr/bin/pkill -f …` gets past it.
+- `killall` and `pgrep … | xargs kill` are not covered.
+
+Pair it with a line in your agent instructions (`CLAUDE.md`, `AGENTS.md`, …):
+
+> Never kill processes by pattern (`pkill -f`, `killall`, `pgrep | xargs kill`). Find the PID with `lsof -nP -iTCP:<port> -sTCP:LISTEN -t` or `pgrep -lf`, check it, then `kill <pid>`.
+
+## License
+
+MIT

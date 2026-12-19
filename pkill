@@ -1,0 +1,42 @@
+#!/bin/bash
+real="${PKILL_GATE_REAL:-/usr/bin/pkill}"
+log="${PKILL_GATE_LOG:-$HOME/Library/Logs/pkill-gate.log}"
+
+refuse() {
+  local caller
+  caller=$(ps -o command= -p "$PPID" 2>/dev/null | cut -c1-200)
+  printf '%s refused: pkill %s | caller: %s | %s\n' "$(date '+%F %T')" "$*" "$caller" "$reason" >>"$log" 2>/dev/null
+  {
+    echo "pkill-gate: refused ($reason)."
+    echo "Pattern-based killing can take down every terminal, Electron app and browser tab at once."
+    echo "Find the exact process, then kill its PID:"
+    echo "  lsof -nP -iTCP:<port> -sTCP:LISTEN -t    # a dev server on a port"
+    echo "  pgrep -lf '<pattern>'                    # list candidates and read them"
+    echo "  kill <pid>"
+  } >&2
+  exit 64
+}
+
+with_value='^-[FGgJPstUu]$'
+seen_pattern=
+skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in
+    --) break ;;
+    -*)
+      if [ -n "$seen_pattern" ]; then
+        reason="option '$a' after the pattern is read as another pattern by BSD pkill"
+        refuse "$@"
+      fi
+      if [[ "$a" =~ $with_value ]]; then skip=1; continue; fi
+      if [[ "$a" =~ ^-[A-Za-z0-9]*f ]]; then
+        reason="pkill -f matches against full command lines"
+        refuse "$@"
+      fi
+      ;;
+    *) seen_pattern=1 ;;
+  esac
+done
+
+exec "$real" "$@"
