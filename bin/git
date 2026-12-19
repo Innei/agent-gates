@@ -1,0 +1,251 @@
+#!/bin/bash
+log="${GIT_GATE_LOG:-$HOME/Library/Logs/git-gate.log}"
+
+real=${GIT_GATE_REAL:-}
+if [ -z "$real" ]; then
+  rest_path=$PATH:
+  while [ -n "$rest_path" ]; do
+    d=${rest_path%%:*}
+    rest_path=${rest_path#*:}
+    [ -n "$d" ] || d=.
+    if [ -x "$d/git" ] && [ ! -d "$d/git" ] && [ ! "$d/git" -ef "$0" ]; then real=$d/git; break; fi
+  done
+  [ -n "$real" ] || real=/usr/bin/git
+fi
+
+args=("$@")
+pre=()
+i=0
+while [ $i -lt ${#args[@]} ]; do
+  case "${args[$i]}" in
+    -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix) pre+=("${args[$i]}" "${args[$((i + 1))]}"); i=$((i + 2)) ;;
+    -*) pre+=("${args[$i]}"); i=$((i + 1)) ;;
+    *) break ;;
+  esac
+done
+sub=${args[$i]}
+rest=("${args[@]:$((i + 1))}")
+
+safe='add am annotate apply archive bisect blame bundle cat-file check-attr check-ignore check-ref-format cherry cherry-pick clone commit commit-tree config count-objects credential describe diff diff-files diff-index diff-tree difftool fetch for-each-ref format-patch fsck grep hash-object help init lfs log ls-files ls-remote ls-tree maintenance merge merge-base merge-file mergetool mktree mv name-rev notes pull range-diff read-tree rebase remote repack replace rerere rev-list rev-parse revert shortlog show show-branch show-ref sparse-checkout status submodule symbolic-ref tag unpack-objects update-index var verify-commit verify-pack verify-tag version whatchanged write-tree'
+gated=' reset checkout restore switch clean rm stash branch worktree push reflog gc prune update-ref filter-branch filter-repo '
+
+case " $safe " in *" $sub "*) exec "$real" "$@" ;; esac
+depth=0
+while [ -n "$sub" ] && [[ "$gated" != *" $sub "* ]] && [ $depth -lt 5 ]; do
+  expansion=$("$real" "${pre[@]}" config --get "alias.$sub" 2>/dev/null) || break
+  case "$expansion" in '!'*|'') break ;; esac
+  read -r -a words <<<"$expansion"
+  sub=${words[0]}
+  rest=("${words[@]:1}" "${rest[@]}")
+  depth=$((depth + 1))
+done
+[[ "$gated" == *" $sub "* ]] || exec "$real" "$@"
+
+refuse() {
+  local caller
+  caller=$(ps -o command= -p "$PPID" 2>/dev/null | cut -c1-200)
+  printf '%s refused: git %s | cwd: %s | caller: %s | %s\n' "$(date '+%F %T')" "$*" "$PWD" "$caller" "$reason" >>"$log" 2>/dev/null
+  {
+    echo "git-gate: refused, nothing was changed: $reason."
+    echo "$detail"
+    echo "Don't do it another way (rm, another git command, the git binary by path). Tell the user what you wanted to discard or rewrite, and why."
+  } >&2
+  exit 64
+}
+
+lost_work="Uncommitted changes and untracked files exist only on disk; git can't bring them back. Look at them first (git status, git diff)."
+lost_history="This removes history or recovery data that other people, or the reflog, may still need."
+
+git_() { "$real" "${pre[@]}" "$@"; }
+
+changed() {
+  local out
+  out=$(git_ status --porcelain --untracked-files=no -- "$@" 2>/dev/null)
+  [ -n "$out" ] || return 1
+  count=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+}
+
+broad() {
+  local p
+  [ $# -gt 0 ] || return 0
+  for p in "$@"; do
+    case "$p" in
+      .|./|..|../*|:/*|:\(*|*[*?[]*) return 0 ;;
+    esac
+    [ -d "$p" ] && return 0
+  done
+  return 1
+}
+
+has_short() {
+  local letter=$1 a; shift
+  for a in "$@"; do
+    case "$a" in --) return 1 ;; --*) ;; -*"$letter"*) return 0 ;; esac
+  done
+  return 1
+}
+
+has_long() {
+  local want=$1 a; shift
+  for a in "$@"; do
+    [ "$a" = -- ] && return 1
+    case "$a" in "$want"|"$want"=*) return 0 ;; esac
+  done
+  return 1
+}
+
+discard_paths() {
+  broad "$@" || return 0
+  if changed "$@"; then
+    reason="it would discard uncommitted changes in $count tracked file(s) under ${*:-the whole tree}"
+    detail=$lost_work
+    refuse "${args[@]}"
+  fi
+}
+
+case "$sub" in
+  reset|checkout|restore|switch|clean|rm|stash|branch|worktree)
+    top=$(git_ rev-parse --show-toplevel 2>/dev/null)
+    scratch=${GIT_GATE_SCRATCH-${TMPDIR:-/tmp}:/tmp:/private/tmp:/private/var/folders:$HOME/Library/Caches:$HOME/.cache}:
+    while [ -n "$top" ] && [ -n "$scratch" ]; do
+      s=${scratch%%:*}
+      scratch=${scratch#*:}
+      s=${s%/}
+      [ -n "$s" ] || continue
+      case "$top/" in "$s"/*) exec "$real" "$@" ;; esac
+    done ;;
+esac
+
+detail=$lost_history
+case "$sub" in
+  reset)
+    if has_long --hard "${rest[@]}" || has_long --merge "${rest[@]}"; then
+      if changed; then reason="git reset --hard would discard uncommitted changes in $count tracked file(s)"; detail=$lost_work; refuse "${args[@]}"; fi
+    fi ;;
+  checkout|restore)
+    has_short p "${rest[@]}" && exec "$real" "$@"
+    has_long --patch "${rest[@]}" && exec "$real" "$@"
+    if [ "$sub" = restore ] && { has_short S "${rest[@]}" || has_long --staged "${rest[@]}"; } && ! has_short W "${rest[@]}" && ! has_long --worktree "${rest[@]}"; then
+      exec "$real" "$@"
+    fi
+    operands=() paths=() dashdash=
+    j=0
+    while [ $j -lt ${#rest[@]} ]; do
+      a=${rest[$j]}
+      if [ -n "$dashdash" ]; then paths+=("$a")
+      else
+        case "$a" in
+          --) dashdash=1 ;;
+          -b|-B|--orphan|-s|--source|--conflict) j=$((j + 1)) ;;
+          -*) ;;
+          *) operands+=("$a") ;;
+        esac
+      fi
+      j=$((j + 1))
+    done
+    if [ "$sub" = restore ]; then
+      paths+=("${operands[@]}")
+    elif [ ${#operands[@]} -gt 0 ]; then
+      if git_ rev-parse -q --verify "${operands[0]}^{commit}" >/dev/null 2>&1; then
+        paths+=("${operands[@]:1}")
+      else
+        paths+=("${operands[@]}")
+      fi
+    fi
+    if [ ${#paths[@]} -gt 0 ]; then
+      discard_paths "${paths[@]}"
+    elif [ "$sub" = checkout ] && { has_short f "${rest[@]}" || has_long --force "${rest[@]}"; }; then
+      if changed; then reason="git checkout --force would discard uncommitted changes in $count tracked file(s)"; detail=$lost_work; refuse "${args[@]}"; fi
+    fi ;;
+  switch)
+    if has_short f "${rest[@]}" || has_long --force "${rest[@]}" || has_long --discard-changes "${rest[@]}"; then
+      if changed; then reason="git switch --discard-changes would discard uncommitted changes in $count tracked file(s)"; detail=$lost_work; refuse "${args[@]}"; fi
+    fi ;;
+  clean)
+    if has_short n "${rest[@]}" || has_long --dry-run "${rest[@]}" || has_short i "${rest[@]}" || has_long --interactive "${rest[@]}"; then exec "$real" "$@"; fi
+    dry=(-n) paths=() dashdash=
+    j=0
+    while [ $j -lt ${#rest[@]} ]; do
+      a=${rest[$j]}
+      if [ -n "$dashdash" ]; then paths+=("$a")
+      else
+        case "$a" in
+          --) dashdash=1 ;;
+          --force) ;;
+          -e|--exclude) dry+=("$a" "${rest[$((j + 1))]}"); j=$((j + 1)) ;;
+          --*) dry+=("$a") ;;
+          -*) a=${a//f/}; [ "$a" = - ] || dry+=("$a") ;;
+          *) paths+=("$a") ;;
+        esac
+      fi
+      j=$((j + 1))
+    done
+    if [ ${#paths[@]} -gt 0 ] && ! broad "${paths[@]}"; then exec "$real" "$@"; fi
+    would=$(git_ clean "${dry[@]}" -- "${paths[@]}" 2>/dev/null)
+    if [ -n "$would" ]; then
+      count=$(printf '%s\n' "$would" | wc -l | tr -d ' ')
+      sample=$(printf '%s\n' "$would" | head -3 | sed 's/^Would remove //' | tr '\n' ' ')
+      reason="git clean would delete $count untracked or ignored path(s), such as $sample"
+      detail=$lost_work
+      refuse "${args[@]}"
+    fi ;;
+  rm)
+    if { has_short f "${rest[@]}" || has_long --force "${rest[@]}"; } && ! has_long --cached "${rest[@]}"; then
+      paths=() dashdash=
+      for a in "${rest[@]}"; do
+        if [ -n "$dashdash" ]; then paths+=("$a"); continue; fi
+        case "$a" in --) dashdash=1 ;; -*) ;; *) paths+=("$a") ;; esac
+      done
+      discard_paths "${paths[@]}"
+    fi ;;
+  stash)
+    case "${rest[0]}" in clear|drop) reason="git stash ${rest[0]} deletes stashed work"; detail=$lost_work; refuse "${args[@]}" ;; esac ;;
+  branch)
+    has_short r "${rest[@]}" && exec "$real" "$@"
+    if has_short M "${rest[@]}" || has_short C "${rest[@]}"; then reason="git branch -M/-C overwrites an existing branch"; refuse "${args[@]}"; fi
+    if has_short D "${rest[@]}" || { { has_short d "${rest[@]}" || has_long --delete "${rest[@]}"; } && { has_short f "${rest[@]}" || has_long --force "${rest[@]}"; }; }; then
+      for b in "${rest[@]}"; do
+        case "$b" in -*) continue ;; esac
+        git_ merge-base --is-ancestor "refs/heads/$b" HEAD 2>/dev/null && continue
+        git_ merge-base --is-ancestor "refs/heads/$b" "$b@{upstream}" 2>/dev/null && continue
+        git_ rev-parse -q --verify "refs/heads/$b" >/dev/null || continue
+        reason="branch '$b' has commits that are in neither HEAD nor its upstream, and git branch -D would drop them"
+        refuse "${args[@]}"
+      done
+    fi ;;
+  worktree)
+    if [ "${rest[0]}" = remove ] && { has_short f "${rest[@]}" || has_long --force "${rest[@]}"; }; then
+      for w in "${rest[@]:1}"; do
+        case "$w" in -*) continue ;; esac
+        if [ -n "$(git_ -C "$w" status --porcelain 2>/dev/null)" ]; then
+          reason="worktree $w has uncommitted or untracked files, and --force would delete them"
+          detail=$lost_work
+          refuse "${args[@]}"
+        fi
+      done
+    fi ;;
+  push)
+    if has_short n "${rest[@]}" || has_long --dry-run "${rest[@]}"; then exec "$real" "$@"; fi
+    for a in "${rest[@]}"; do
+      case "$a" in
+        --force|--mirror|--delete|--prune) reason="git push $a rewrites or deletes remote branches" ;;
+        --*) ;;
+        -*[fd]*) reason="git push $a rewrites or deletes remote branches (use --force-with-lease to update your own branch)" ;;
+        +*) reason="refspec $a force-pushes" ;;
+        :*) reason="refspec $a deletes a remote branch" ;;
+      esac
+      [ -z "$reason" ] || refuse "${args[@]}"
+    done ;;
+  reflog)
+    case "${rest[0]}" in expire|delete) reason="git reflog ${rest[0]} deletes the history git uses to recover lost commits"; refuse "${args[@]}" ;; esac ;;
+  gc)
+    for a in "${rest[@]}"; do case "$a" in --prune=now|--prune=all) reason="git gc $a deletes unreachable commits right away"; refuse "${args[@]}" ;; esac; done ;;
+  prune)
+    has_short n "${rest[@]}" || has_long --dry-run "${rest[@]}" || { reason="git prune deletes unreachable commits"; refuse "${args[@]}"; } ;;
+  update-ref)
+    has_short d "${rest[@]}" && { reason="git update-ref -d deletes a ref"; refuse "${args[@]}"; } ;;
+  filter-branch|filter-repo)
+    reason="git $sub rewrites the whole history"; refuse "${args[@]}" ;;
+esac
+
+exec "$real" "$@"

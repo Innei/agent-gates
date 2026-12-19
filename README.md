@@ -1,6 +1,6 @@
 # agent-gates
 
-Shims for macOS that refuse the commands an AI coding agent can use to wreck the machine it runs on: kill every app at once, or delete a folder through a variable that came out empty.
+Shims for macOS that refuse the commands an AI coding agent can use to wreck the machine it runs on: kill every app at once, delete a folder through a variable that came out empty, or throw away work git can't bring back.
 
 They sit in `~/.local/bin`, ahead of the real tools on `PATH`, so every agent gets them (Claude Code, Codex, opencode, OMP, …) whatever its own permission rules say. They check the arguments the command actually receives, after the shell has expanded variables and globs, which is something a check on the command text can't do. Anything they don't refuse goes straight to the real binary.
 
@@ -9,6 +9,7 @@ They sit in `~/.local/bin`, ahead of the real tools on `PATH`, so every agent ge
 | `pkill` | `-f`, and any option written after the pattern (BSD `pkill` reads it as another pattern) | [docs/pkill.md](docs/pkill.md) |
 | `killall` | `-m`, and `-u`/`-t` with no process name | [docs/pkill.md](docs/pkill.md) |
 | `rm` | a recursive `rm` that reaches `/`, home, `~/git`, `~/Library`, a repository, … | [docs/rm.md](docs/rm.md) |
+| `git` | `reset --hard`, `checkout .`, `clean -fdx`, `stash clear`, `branch -D` and `push --force` when they would lose uncommitted, untracked, unmerged or remote work | [docs/git.md](docs/git.md) |
 
 A refusal exits 64, says what to do instead, and is logged with the calling process to `~/Library/Logs/<gate>.log`, so you can tell which agent tried.
 
@@ -31,9 +32,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 These are guard rails, not a sandbox.
 
-- An absolute path (`/bin/rm`, `/usr/bin/pkill`) gets past them.
+- An absolute path (`/bin/rm`, `/usr/bin/pkill`, `/usr/bin/git`) gets past them, and so do GUI apps that bundle their own `git`.
 - `kill` is a shell builtin and can't be shimmed: `pgrep … | xargs kill`, `kill 0`, `kill -9 $(lsof -t -i:3000)` are not covered.
-- Deleting without `rm` is not covered: `find -delete`, `git clean -fdx`, `rsync --delete`, `shutil.rmtree`, `fs.rmSync`.
+- Deleting without `rm` or `git` is not covered: `find -delete`, `rsync --delete`, `shutil.rmtree`, `fs.rmSync`.
 
 Keep backups (Time Machine) for what gets through, and pair the gates with rules in your agent instructions (`CLAUDE.md`, `AGENTS.md`, …), for example:
 
