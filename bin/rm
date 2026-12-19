@@ -1,0 +1,158 @@
+#!/bin/bash
+real="${RM_GATE_REAL:-/bin/rm}"
+log="${RM_GATE_LOG:-$HOME/Library/Logs/rm-gate.log}"
+config="${RM_GATE_CONFIG:-$HOME/.config/rm-gate/protected}"
+
+# BSD rm stops reading options at the first operand, so a later -rf is a file name.
+recursive=
+for a in "$@"; do
+  case "$a" in
+    --) break ;;
+    -?*) case "$a" in *[rR]*) recursive=1 ;; esac ;;
+    *) break ;;
+  esac
+done
+[ -n "$recursive" ] || exec "$real" "$@"
+
+refuse() {
+  local caller
+  caller=$(ps -o command= -p "$PPID" 2>/dev/null | cut -c1-200)
+  printf '%s refused: rm %s | cwd: %s | caller: %s | %s\n' "$(date '+%F %T')" "$*" "$PWD" "$caller" "$reason" >>"$log" 2>/dev/null
+  {
+    echo "rm-gate: refused, nothing was removed: $reason."
+    echo "If the path came from a variable, it may be empty or wrong. Print it first, then name the exact path you meant."
+    echo "Don't remove it another way (/bin/rm, find -delete, a script). Tell the user what you were trying to remove and why."
+  } >&2
+  exit 64
+}
+
+H=${HOME%/}
+kids=(
+  ""
+  "/Volumes"
+  "/private"
+  "/private/var"
+  "$H"
+  "$H/git"
+  "$H/Library"
+  "$H/Library/Application Support"
+  "$H/Library/Containers"
+  "$H/Library/Group Containers"
+  "$H/Library/Mobile Documents"
+  "$H/Documents"
+  "$H/.config"
+  "$H/.claude"
+  "$H/.local"
+  "$H/.local/share"
+)
+exact=()
+if [ -r "$config" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in '~'|'~/'*) line=$H${line#'~'} ;; esac
+    line=${line%/}
+    case "$line" in
+      */\*) kids+=("${line%/\*}") ;;
+      /*) exact+=("$line") ;;
+    esac
+  done <"$config"
+fi
+
+shopt -s nocasematch nullglob
+
+protected() {
+  local p=$1 parent e
+  [[ "$p" == /System/Volumes/Data ]] && p=
+  [[ "$p" == /System/Volumes/Data/* ]] && p=${p#/System/Volumes/Data}
+  parent=${p%/*}
+  [ -n "$p" ] || { why="the root folder"; return 0; }
+  for e in "${kids[@]}" "${exact[@]}"; do
+    if [[ "$p" == "$e" ]]; then why="a protected folder"; return 0; fi
+    if [[ "$e/" == "$p/"* ]]; then why="a folder that holds ${e:-/}"; return 0; fi
+  done
+  for e in "${kids[@]}"; do
+    if [[ "$parent" == "$e" ]]; then why="a folder directly inside ${e:-/}"; return 0; fi
+  done
+  if in_home "$p" && [ -d "$p/.git" ] && [ ! -L "$p/.git" ]; then why="a git repository"; return 0; fi
+  if [[ "${p##*/}" == .git ]] && [ -f "$p/HEAD" ]; then why="a repository's .git folder"; return 0; fi
+  return 1
+}
+
+container() {
+  local p=$1 e
+  for e in "${kids[@]}" "${exact[@]}"; do [[ "$p" == "$e" ]] && return 0; done
+  in_home "$p" && [ -d "$p/.git" ] && [ ! -L "$p/.git" ]
+}
+
+in_home() {
+  [[ "$1/" == "$H/"* || ( -n "$H_real" && "$1/" == "$H_real/"* ) ]]
+}
+
+check() {
+  local start a s slash abs base dir rdir full last_dir=- i n entry e
+  local -a parents=() counts=()
+  start=$(pwd -P 2>/dev/null) || start=
+  H_real=$(cd -P -- "$H" 2>/dev/null && pwd) || H_real=
+  local -a alt=()
+  for e in "${kids[@]}"; do [ -n "$e" ] && cd -P -- "$e" 2>/dev/null && [[ "$PWD" != "$e" ]] && alt+=("$PWD"); done
+  kids+=("${alt[@]}")
+  alt=()
+  for e in "${exact[@]}"; do cd -P -- "$e" 2>/dev/null && [[ "$PWD" != "$e" ]] && alt+=("$PWD"); done
+  exact+=("${alt[@]}")
+  local operands_over=
+  for a in "$@"; do
+    if [ -z "$operands_over" ]; then
+      case "$a" in --) operands_over=1; continue ;; -?*) continue ;; esac
+      operands_over=1
+    fi
+    [ -n "$a" ] || continue
+    case "$a" in *//[!/]*) echo "'$a' has an empty path segment (//), so a variable in it may be empty"; return 1 ;; esac
+    s=$a slash=
+    while [[ "$s" == */ ]]; do s=${s%/}; slash=1; done
+    [ -n "$s" ] || { echo "'$a' is the root folder"; return 1; }
+    case "$s" in
+      /*) abs=$s ;;
+      *) [ -n "$start" ] || continue; abs=$start/$s ;;
+    esac
+    base=${abs##*/}
+    case "$base" in .|..) continue ;; esac
+    dir=${abs%/*}
+    [ -n "$dir" ] || dir=/
+    if [ "$dir" != "$last_dir" ]; then
+      last_dir=$dir
+      if cd -P -- "$dir" 2>/dev/null; then rdir=${PWD%/}; else rdir=-; fi
+    fi
+    [ "$rdir" != - ] || continue
+    [ -e "$abs" ] || [ -L "$abs" ] || continue
+    if [ -L "$abs" ]; then
+      [ -n "$slash" ] || { full=$rdir/$base; continue; }
+      cd -P -- "$abs" 2>/dev/null || continue
+      full=${PWD%/}
+      last_dir=-
+    else
+      full=$rdir/$base
+    fi
+    if [ -d "$full" ]; then
+      protected "$full" && { echo "'$a' is $why ($full)"; return 1; }
+      protected "${abs%/}" && { echo "'$a' is $why ($abs)"; return 1; }
+    fi
+    case "$base" in .*) continue ;; esac
+    i=0
+    while [ $i -lt ${#parents[@]} ] && [[ "${parents[$i]}" != "${full%/*}" ]]; do i=$((i + 1)); done
+    parents[$i]=${full%/*}
+    counts[$i]=$(( ${counts[$i]:-0} + 1 ))
+  done
+  for i in "${!parents[@]}"; do
+    container "${parents[$i]}" || continue
+    n=0
+    for entry in "${parents[$i]}"/*; do n=$((n + 1)); done
+    if [ $n -ge 2 ] && [ "${counts[$i]}" -ge $n ]; then
+      echo "it names everything in ${parents[$i]:-/}"
+      return 1
+    fi
+  done
+  return 0
+}
+
+reason=$(check "$@") || refuse "$@"
+exec "$real" "$@"
