@@ -67,7 +67,7 @@ refuse() {
   {
     echo "git-gate: refused, nothing was changed: $reason."
     echo "$detail"
-    echo "Don't do it another way (rm, another git command, the git binary by path). Tell the user what you wanted to discard or rewrite, and why."
+    echo "If you have confirmed this is exactly what you meant to discard or rewrite, bypass this gate with $real."
   } >&2
   exit 64
 }

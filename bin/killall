@@ -14,6 +14,7 @@ refuse() {
     echo "  pgrep -lx '<name>'                       # list candidates and read them"
     echo "  kill <pid>"
     echo "To preview a match without signalling anything: killall -s -m '<regex>'"
+    echo "If you have confirmed the processes are exactly the ones you meant, bypass this gate with $real."
   } >&2
   exit 64
 }

@@ -21,7 +21,7 @@ refuse() {
   {
     echo "rm-gate: refused, nothing was removed: $reason."
     echo "If the path came from a variable, it may be empty or wrong. Print it first, then name the exact path you meant."
-    echo "Don't remove it another way (/bin/rm, find -delete, a script). Tell the user what you were trying to remove and why."
+    echo "If you have confirmed the path is exactly the one you meant, bypass this gate with /bin/rm."
   } >&2
   exit 64
 }

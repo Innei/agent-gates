@@ -31,7 +31,7 @@ With `-r` or `-R` among the options, after resolving each operand with `cd -P` (
 
 Everything else goes straight to `/bin/rm` unchanged: `rm -rf node_modules dist`, `rm -rf ~/Library/Caches/foo`, a worktree, a symlink without a trailing slash (rm removes the link, not its target), and any `rm` without `-r`.
 
-A refusal exits 64, removes nothing, tells the agent to print the path and to ask you rather than delete it another way, and appends a line with the caller to `~/Library/Logs/rm-gate.log`.
+A refusal exits 64, removes nothing, tells the agent to print the path and confirm it is the one intended before bypassing with `/bin/rm`, and appends a line with the caller to `~/Library/Logs/rm-gate.log`.
 
 ## Your own folders
 

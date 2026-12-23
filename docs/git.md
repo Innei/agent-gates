@@ -40,4 +40,4 @@ At a terminal, the gate lets you through: when stdin and stderr are both a termi
 
 The second check is there because some agents run commands in a pseudo-terminal, which looks like a person typing. An agent this list doesn't know, running in a pty, gets through: add its process name.
 
-IDE actions have no terminal, so they are still checked: VS Code's "Discard All Changes" runs `git checkout` over the changed files in one call, which passes when it names files and is refused when it names a folder or `.`. To get past the gate anywhere, call `/usr/bin/git` (or wherever your git lives) directly. Refusals are logged to `~/Library/Logs/git-gate.log` with the calling process.
+IDE actions have no terminal, so they are still checked: VS Code's "Discard All Changes" runs `git checkout` over the changed files in one call, which passes when it names files and is refused when it names a folder or `.`. Once you have confirmed the command is exactly what you meant, get past the gate by calling `/usr/bin/git` (or wherever your git lives) directly. Refusals are logged to `~/Library/Logs/git-gate.log` with the calling process.

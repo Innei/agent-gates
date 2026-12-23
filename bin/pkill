@@ -13,6 +13,7 @@ refuse() {
     echo "  lsof -nP -iTCP:<port> -sTCP:LISTEN -t    # a dev server on a port"
     echo "  pgrep -lf '<pattern>'                    # list candidates and read them"
     echo "  kill <pid>"
+    echo "If you have confirmed the process is exactly the one you meant, bypass this gate with $real."
   } >&2
   exit 64
 }

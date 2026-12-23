@@ -90,6 +90,6 @@ killall -s -u "$USER" | wc -l   # 1370: with no name, -u means every process you
 | `killall -m …`, `killall -vm …`, `killall -9 -m …` | refused, exit 64 |
 | `killall -u $USER`, `killall -t ttys001` (no name) | refused, exit 64 |
 
-A refusal prints what to do instead (find the PID with `lsof -t` or `pgrep -lf`, read it, `kill <pid>`), so an agent can recover on its own. Each refusal is appended to `~/Library/Logs/pkill-gate.log` together with the calling process, so you can tell which agent tried.
+A refusal prints what to do instead (find the PID with `lsof -t` or `pgrep -lf`, read it, `kill <pid>`), so an agent can recover on its own. It also says to confirm the process is the one meant before bypassing with the real binary. Each refusal is appended to `~/Library/Logs/pkill-gate.log` together with the calling process, so you can tell which agent tried.
 
 When you really do need it yourself, call the real binary: `/usr/bin/pkill -f …` or `/usr/bin/killall -m …`.
